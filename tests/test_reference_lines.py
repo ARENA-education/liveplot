@@ -82,4 +82,5 @@ def test_process_mode_reference_lines(monkeypatch):
                 p.axvline(label="halfway")
                 p.axhline(7.35, "unigram", metric="loss")
             time.sleep(0.03)
+    p._collector.join(timeout=10)  # finish() returns before the render process has exited
     assert h.frames and all(f[:8] == PNG for f in h.frames) and not p._proc.is_alive()
