@@ -1213,6 +1213,8 @@ class LivePlot:
         smooth: float | None = None,
         fixed_x: bool = False,
         si_xticks: bool = False,
+        bar_unit: str | None = None,
+        rate_name: str | None = None,
     ):
         """Create a plot: `LivePlot([iterable,] *panels, **options)`.
 
@@ -1267,8 +1269,18 @@ class LivePlot:
                 runs whose tick labels would otherwise run into each other, e.g. 300000 examples.
                 Axes below 10,000 are unchanged, and from 1e15 matplotlib's scientific notation is
                 used. `False` (the default) leaves matplotlib's usual labels.
+            bar_unit: Name of one item on the progress bar, which then counts items and ignores
+                `unit_scale`, while the x-axis keeps `unit` and `unit_scale`. For example
+                `unit="env steps", unit_scale=batch_size, bar_unit="phases"` plots against env
+                steps and shows `12/100 phases`. `None` (the default) shows the x-axis's numbers.
+            rate_name: Name for x per second, shown first in the bar's postfix with SI prefixes,
+                e.g. `rate_name="SPS"` shows `SPS=3.05k`. Most useful with `bar_unit`, where the
+                bar's own rate is items per second. `None` (the default) shows no such entry.
         """
         iterable, specs = (args[0], args[1:]) if args and not isinstance(args[0], (str, dict)) else (None, args)
+        assert bar_unit is None or isinstance(bar_unit, str), f"bar_unit must be a string or None, got {bar_unit!r}"
+        assert rate_name is None or isinstance(rate_name, str), f"rate_name must be a string or None, got {rate_name!r}"
+        self.bar_unit, self.rate_name = bar_unit, rate_name
         self.si_xticks = si_xticks
         self.smooth = _check_smooth(smooth)  # default TWEMA weight for panels that don't set their own (wandb's smoothing slider)
         self._panel_defaults: dict = {}  # plot-level set_*() values, applied to panels created later
@@ -1583,7 +1595,9 @@ class LivePlot:
         if isinstance(it, tqdm_base):
             return it  # the caller's own bar: reuse it (and never close it)
         kwargs = {"unit": self.unit}
-        if self.unit_scale != 1:
+        if self.bar_unit is not None:
+            kwargs["unit"] = self.bar_unit  # the bar counts items; only the x-axis is scaled
+        elif self.unit_scale != 1:
             kwargs["unit_scale"] = self.unit_scale  # the bar shows the same numbers as the x-axis
         try:
             kwargs["total"] = len(it)
@@ -1606,6 +1620,21 @@ class LivePlot:
         # line of the bar still shows the final postfix (tqdm closes a wrapped iterable before we
         # could write it).
         return tqdm(**kwargs)
+
+    def _postfix(self, bar) -> dict:
+        """The bar's postfix: `rate_name` (x per second, SI prefixes) if set, then the latest metrics."""
+        if self.rate_name is None:
+            return self.latest
+        try:
+            fd = bar.format_dict
+            rate = fd.get("rate")  # tqdm's smoothed items/s, as its own rate display; None before it has one
+            if rate is None:
+                elapsed = fd.get("elapsed") or 0
+                rate = (fd["n"] - fd.get("initial", 0)) / elapsed if elapsed > 0 else None
+            shown = "?" if rate is None else bar.format_sizeof(rate * self.unit_scale, divisor=1000)
+        except Exception:  # an unusual bar: never break the loop over a postfix
+            shown = "?"
+        return {self.rate_name: shown, **self.latest}
 
     # -- use ----------------------------------------------------------------------
 
@@ -1666,7 +1695,7 @@ class LivePlot:
                     bar.update(1)
         finally:
             if bar is not None:
-                bar.set_postfix(self.latest, refresh=False)
+                bar.set_postfix(self._postfix(bar), refresh=False)
                 if ours:
                     bar.close()
 
@@ -1779,7 +1808,7 @@ class LivePlot:
             if time.monotonic() - self._last_draw >= self.refresh_seconds:
                 self._show(self._renderer.render())
         if self._bar is not None and time.monotonic() - self._last_postfix > 0.1:
-            self._bar.set_postfix(self.latest, refresh=False)
+            self._bar.set_postfix(self._postfix(self._bar), refresh=False)
             self._last_postfix = time.monotonic()
 
     def _extend_layout(self, new_metrics):
@@ -1995,7 +2024,7 @@ class LivePlot:
                     self._proc.terminate()
                     self._proc.join(timeout=2.0)
             if self._own_bar is not None:
-                self._own_bar.set_postfix(self.latest, refresh=False)
+                self._own_bar.set_postfix(self._postfix(self._own_bar), refresh=False)
                 self._own_bar.close()
             if self._record_path and self.frames:
                 self.save_gif(self._record_path)
