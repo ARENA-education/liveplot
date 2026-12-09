@@ -119,6 +119,7 @@ License, Copyright (c) 2023 Tyler Lum) -- see THIRD_PARTY_LICENSES.md.
 
 from __future__ import annotations
 
+import atexit
 import io
 import math
 import multiprocessing as mp
@@ -538,6 +539,21 @@ def _render_worker(panels, inbox, outbox, refresh_seconds, layout, xlim, parent_
     outbox.put(None)
 
 
+# Plots whose final frame is still on its way (`finish()` doesn't wait for it): kept alive here until their background
+# thread has shown it, since that thread only holds a weak reference.
+_FINISHING: dict = {}
+
+
+def _wait_for_final_frames(timeout: float = 5.0):
+    """At interpreter exit, let in-flight final frames arrive before the background threads die."""
+    deadline = time.monotonic() + timeout
+    for plot in list(_FINISHING.values()):
+        plot._collector.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
+atexit.register(_wait_for_final_frames)
+
+
 def _terminate(proc, inbox):
     """Finalizer: shut the render process down without blocking (used when a LivePlot is dropped)."""
     if proc is not None and proc.is_alive():
@@ -585,6 +601,11 @@ def _collect_loop(plot_ref, outbox, proc, done):
             del plot  # don't hold the reference while blocked on the queue
     finally:
         done.set()
+        plot = plot_ref()
+        if plot is not None and _FINISHING.pop(id(plot), None) is not None:  # finished without waiting:
+            proc.join(timeout=2.0)  # the renderer exits by itself after its final frame; reap it here
+            if proc.is_alive():
+                proc.terminate()
 
 
 # --------------------------------------------------------------------------- panels and axes, addressed like matplotlib
@@ -1936,26 +1957,39 @@ class LivePlot:
         if self.mode == "thread":
             self._show(self._renderer.render())
 
-    def finish(self):
+    def finish(self, wait: bool = False):
         """Draw the final frame, close the progress bar and stop the render process.
 
         Iterating the plot (`for batch in plot`) and the `with` block call this for you. Call it
         yourself after nested loops that use `plot(loader)` or `plot.update()`. Calling it twice
         is safe. `data` stays available afterwards. If `record` was a path, the GIF is written
         here.
+
+        It returns as soon as the last data is sent: the render process draws the final frame
+        and the plot's background thread shows it a moment later, so the code after a training
+        loop doesn't wait ~0.4 s for matplotlib. `last_png` waits for that frame if read before
+        it arrives. `wait=True` blocks until the frame is shown and the render process has
+        exited (always the case when recording frames).
         """
         if self._done:
             return
         self._done = True
+        background = self.mode == "process" and not wait and not self._record
         try:
             if self.mode == "process":
+                if background:
+                    _FINISHING[id(self)] = self
                 if self._proc.is_alive():
                     self._inbox.put(None)  # renderer draws the final frame, sends it, then None
-                self._collector_done.wait(timeout=5.0)  # the collector shows that frame and exits
+                if background and self._collector_done.is_set():  # (the thread had already stopped)
+                    _FINISHING.pop(id(self), None)
+                    background = False
+                if not background:
+                    self._collector_done.wait(timeout=5.0)  # the collector shows that frame and exits
             elif self.mode == "thread":
                 self._show(self._renderer.render())
         finally:
-            if self.mode == "process":
+            if self.mode == "process" and not background:
                 self._proc.join(timeout=2.0)
                 if self._proc.is_alive():  # e.g. still importing matplotlib on a very busy machine
                     self._proc.terminate()
@@ -2048,6 +2082,16 @@ class LivePlot:
         warnings.warn(f"LivePlot: {why}; rendering on the training thread from now on.", stacklevel=3)
         self._renderer = renderer
         self.mode = "thread"
+
+    @property
+    def last_png(self) -> bytes | None:
+        if id(self) in _FINISHING:  # finish() didn't wait for the final frame: do it now
+            self._collector.join(timeout=5.0)
+        return self._last_png
+
+    @last_png.setter
+    def last_png(self, png: bytes | None):
+        self._last_png = png
 
     def _show(self, png: bytes):
         self.last_png = png

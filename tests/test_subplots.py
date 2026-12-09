@@ -198,6 +198,7 @@ def test_process_mode_curves_beside_images(fake_notebook):
         time.sleep(0.02)
     plot.finish()
     assert len(fake_notebook.frames) > n and all(f[:8] == PNG for f in fake_notebook.frames)
+    plot._collector.join(timeout=10)  # finish() returns before the render process has exited
     assert not plot._proc.is_alive()
     assert len(plot._images) == 1 and plot._images[1].shape == (16, 16, 3)
     assert [s["kind"] for s in plot._specs] == ["curve", "image"]

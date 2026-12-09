@@ -187,6 +187,7 @@ def test_process_mode_end_to_end(fake_notebook):
     costs.sort()
     assert costs[len(costs) // 2] < 0.001, "median log() must stay well under a millisecond"
     assert len(fake_notebook.frames) >= n_frames0 + 3 and all(f[:8] == PNG for f in fake_notebook.frames)
+    p._collector.join(timeout=10)  # finish() returns before the render process has exited
     assert not p._proc.is_alive()
     assert len(p.data["loss"][0]) == n_warmup + step and p.last_png == fake_notebook.frames[-1]
     assert [pn["metrics"] for pn in p._specs] == [["loss"], ["acc"], ["lr"]]
@@ -201,6 +202,7 @@ def test_interrupt_inside_with_block_is_clean(fake_notebook):
                 p.log(step, loss=1.0 / (step + 1))
                 if step == 30:
                     raise KeyboardInterrupt
+    p._collector.join(timeout=10)  # finish() returns before the render process has exited
     assert not p._proc.is_alive()
     assert len(p.data["loss"][0]) == n_warmup + 31 and fake_notebook.frames, "final frame drawn, data kept"
 
@@ -217,6 +219,7 @@ def test_render_child_ignores_sigint(fake_notebook):
         p.log(step, loss=1.0 / step)
         time.sleep(0.02)
     p.finish()
+    p._collector.join(timeout=10)  # finish() returns before the render process has exited
     assert fake_notebook.frames and not p._proc.is_alive()
 
 
