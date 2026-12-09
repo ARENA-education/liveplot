@@ -312,3 +312,24 @@ def test_refresh_zero_does_not_spin_when_idle(fake_notebook):
     p.finish()
     assert idle < 0.2, f"render child used {idle:.2f}s CPU while idle"
     assert len(fake_notebook.frames) - n_before >= 2
+
+
+def test_bar_unit_and_rate_name():
+    pytest.importorskip("tqdm")
+    p = LivePlot(total=5, unit="env steps", unit_scale=4096, bar_unit="phases", rate_name="SPS", show=False)
+    for _ in range(5):
+        time.sleep(0.12)  # longer than the 0.1 s postfix throttle, so the last log refreshes it
+        p.update()
+        p.log(loss=1.0)
+    bar = p._bar
+    assert bar.unit == "phases" and not bar.unit_scale and bar.n == 5 and bar.total == 5, "bar counts items"
+    assert p.data["loss"][0][-1] == 5 * 4096, "x-axis still in env steps"
+    assert bar.postfix.startswith("SPS="), bar.postfix
+    sps = bar.postfix.split(",")[0].split("=")[1]
+    assert sps[-1] == "k" and 10 < float(sps[:-1]) < 60, f"~34k SPS with SI prefix, got {sps}"
+    p.finish()
+    q = LivePlot(total=3, unit="ex", unit_scale=4, show=False)  # defaults unchanged
+    q.update()
+    q.log(loss=1.0)
+    assert q._bar.unit == "ex" and q._bar.unit_scale == 4 and not q._bar.postfix.startswith("SPS")
+    q.finish()

@@ -101,6 +101,18 @@ plot = LivePlot(loader, "loss", unit="examples", unit_scale=batch_size)
 
 x is then 0, `batch_size`, `2 * batch_size`, …; the bar shows the same numbers.
 
+## `bar_unit`, `rate_name`
+
+Count something else on the bar, and show the x rate in its postfix:
+
+```python
+plot = LivePlot("return", total=phases, unit="env steps", unit_scale=batch_size, bar_unit="phases", rate_name="SPS")
+# bar: 12/100 [00:30<03:40, 0.40 phases/s, SPS=1.64k, return=87.5]
+```
+
+- `bar_unit`: the bar counts items in this unit, without `unit_scale`. The x-axis keeps `unit` and `unit_scale`.
+- `rate_name`: first postfix entry, x per second with SI prefixes (k, M, G).
+
 ## Reading the current x
 
 [`plot.step`][liveplot.LivePlot.step]: the x a `log` call would get now. `plot.n`: the raw count.
