@@ -37,6 +37,7 @@ Axis ([reference](../api.md#liveplot.liveplot._Axis)):
 | `set_ylim(low, high)` | Fix the y range; also takes one `(low, high)`. Both required. |
 | `set_yscale("log")` | `"linear"` or `"log"` |
 | `set_marker("o")` | A dot on every point, e.g. a once-per-epoch eval. `None` turns it off. |
+| `set_errorbar("acc_err")` | [Error bars](logging.md#error-bars) on this metric, sized by the logged metric `acc_err`. `None` removes them. |
 | `axhline(y, label)` | Horizontal [reference line](reference-lines.md) |
 
 Panel ([reference][liveplot.liveplot.Panel]):

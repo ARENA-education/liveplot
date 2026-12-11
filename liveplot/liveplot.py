@@ -56,10 +56,11 @@ and configured with matplotlib's own names, before or during the loop:
     plot.panels[0].right.set_yscale("log")     # .left / .right are the panel's y-axes
     plot.set(xlabel="examples", smooth=0.9)    # on the plot: every panel, like Axes.set
 
-Available on axes: set_ylabel, set_ylim, set_yscale, axhline, set(**kw); on panels:
-set_title, set_xlabel, set_xlim, set_smooth, axvline, set(**kw), plus the left
-axis's setters; on the plot: all of these for every panel, `axhline` (every left
-axis, or `metric=` for one) and `axvline` (every panel). Extra kwargs on
+Available on axes: set_ylabel, set_ylim, set_yscale, set_marker, set_errorbar,
+axhline, set(**kw); on panels: set_title, set_xlabel, set_xlim, set_smooth,
+axvline, set(**kw), plus the left axis's setters; on the plot: all of these
+for every panel, `axhline` (every left axis, or `metric=` for one) and `axvline`
+(every panel). Extra kwargs on
 `axhline` / `axvline` go to the matplotlib artist. Smoothing is wandb's
 time-weighted EMA with the same 0 to 1 weight (`smooth=0.9`), raw values faded
 behind.
@@ -133,7 +134,7 @@ import warnings
 import weakref
 
 _PANEL_KEYS = {"title", "metrics", "secondary", "xlabel", "ylabel", "ylabel2", "xlim", "ylim", "ylim2", "axhlines", "axhlines2",
-               "axvlines", "smooth", "yscale", "yscale2", "marker", "marker2", "kind", "cmap", "legend", "si_xticks"}
+               "axvlines", "smooth", "yscale", "yscale2", "marker", "marker2", "errorbars", "kind", "cmap", "legend", "si_xticks"}
 _REF_LINE_STYLE = {"linestyle": "--", "linewidth": 1, "color": "0.45"}  # defaults for axhline / axvline artists
 
 
@@ -187,6 +188,10 @@ def _normalise_panel(spec, allow_empty: bool = False) -> dict:
     for lim in ("xlim", "ylim", "ylim2"):
         if spec.get(lim) is not None:
             assert len(spec[lim]) == 2, f"{lim} must be a (low, high) pair"
+    errorbars = dict(spec.get("errorbars") or {})
+    for metric, yerr in errorbars.items():
+        assert isinstance(yerr, str) and yerr != metric, f"errorbars maps a metric to another metric's name: {metric!r}: {yerr!r}"
+        assert yerr not in metrics + secondary, f"{yerr!r} sizes error bars, so it can't also be drawn as a line"
     return {
         "title": spec.get("title") or " / ".join(metrics + secondary),
         "metrics": metrics,
@@ -206,6 +211,7 @@ def _normalise_panel(spec, allow_empty: bool = False) -> dict:
         "yscale2": spec.get("yscale2", "linear"),  # ... right axis
         "marker": spec.get("marker"),  # matplotlib marker drawn on each point, left axis ("o" for dots); None = plain line
         "marker2": spec.get("marker2"),  # ... right axis
+        "errorbars": errorbars,  # metric -> the metric whose values are its error bars' half-heights (not drawn itself)
         "kind": kind,  # "curve" (metric lines) or "image" (one picture, overwritten in place)
         "cmap": spec.get("cmap", "gray"),  # image panels only; matplotlib ignores it for RGB data
         "legend": dict(spec.get("legend") or {}),  # Axes.legend kwargs (loc, ncols, bbox_to_anchor, ...)
@@ -335,6 +341,7 @@ class _FigureRenderer:
         self.lines = {}
         self.raw_lines = {}  # metric -> faded line of the unsmoothed values, on smoothed panels
         self.smooth = {}  # metric -> TWEMA weight in (0, 1) or None
+        self.errorbars = {}  # metric -> (error metric, LineCollection of the bars, Line2D of the caps)
         self.fixed = {}  # axes -> (x fixed?, y fixed?): fixed axes are never autoscaled
         self.panel_cmaps = {i: p["cmap"] for i, p in enumerate(panels)}
         self.panel_titles = {i: p["title"] for i, p in enumerate(panels)}
@@ -362,6 +369,8 @@ class _FigureRenderer:
                 marker = panel["marker2"] if target is ax2 else panel["marker"]
                 (line,) = target.plot([], [], lw=1.2, color=color, label=name, marker=marker, markersize=4)
                 self.lines[name] = line
+                if panel["errorbars"].get(name):
+                    self._add_errorbars(target, name, panel["errorbars"][name], color)
                 self.smooth[name] = window
                 self.hist.setdefault(name, ([], []))
                 handles.append(line)
@@ -402,6 +411,25 @@ class _FigureRenderer:
             if index in self.image_axes:
                 self._draw_image(index)
         self.fig.tight_layout(pad=0.6)
+
+    def _add_errorbars(self, ax, name, yerr, color):
+        """Empty error-bar artists for one metric; `render` fills them in place. The caps are a Line2D, so
+        `relim` counts the bar ends in the autoscaled range on any matplotlib version."""
+        from matplotlib.collections import LineCollection
+
+        bars = LineCollection([], colors=[color], linewidths=0.9)
+        ax.add_collection(bars, autolim=False)
+        (caps,) = ax.plot([], [], linestyle="none", marker="_", markersize=4, markeredgewidth=0.9, color=color)
+        self.errorbars[name] = (yerr, bars, caps)
+        self.hist.setdefault(yerr, ([], []))
+
+    def _draw_errorbars(self):
+        """A bar from y - err to y + err at each raw point of the metric that has an error logged at the same x."""
+        for name, (yerr, bars, caps) in self.errorbars.items():
+            err = dict(zip(*self.hist[yerr]))  # x -> error (the last one logged at that x)
+            pts = [(x, y, abs(err[x])) for x, y in zip(*self.hist[name]) if x in err and not math.isnan(err[x])]
+            bars.set_segments([[(x, y - e), (x, y + e)] for x, y, e in pts])
+            caps.set_data([x for x, _, _ in pts] * 2, [y - e for _, y, e in pts] + [y + e for _, y, e in pts])
 
     def _fitted_widths(self, panels, cell_size, fig_width):
         """
@@ -474,6 +502,7 @@ class _FigureRenderer:
                 line.set_data(xs, _twema(xs, ys, self.smooth[name], x_range))
             else:
                 line.set_data(xs, ys)
+        self._draw_errorbars()
         for line in self.lines.values():
             fixed_x, fixed_y = self.fixed[line.axes]
             line.axes.relim()
@@ -641,8 +670,9 @@ class _Axis:
         ```
     """
 
-    def __init__(self, plot, index: int, right: bool):
+    def __init__(self, plot, index: int, right: bool, metric: str | None = None):
         self._plot, self._index, self._right = plot, index, right
+        self._metric = metric  # the metric this axis was looked up by (`plot["acc"]`), for set_errorbar
 
     @property
     def panel(self):
@@ -747,6 +777,40 @@ class _Axis:
         """
         self._set("marker", marker)
 
+    def set_errorbar(self, yerr, *, metric=None):
+        """Draw vertical error bars on a metric's points, sized by another metric you log.
+
+        At each point of the metric, a bar runs from `value - err` to `value + err`, where `err` is
+        the value of `yerr` logged at the same x (log both in one `log` call). Points without an
+        error get no bar. Bars sit on the raw values, also when the panel is smoothed, are the
+        metric's colour, and count towards the autoscaled y range.
+
+        The `yerr` metric is not drawn as a line and gets no panel or legend entry. It is still
+        recorded in `data`. Call this before logging `yerr`: a metric that already has a panel is
+        taken off it, and a panel left empty is removed.
+
+        Args:
+            yerr (str | None): Name of the metric holding the error, e.g. a standard error. `None`
+                removes the bars (and `yerr` is then drawn as a metric of its own).
+            metric (str | None): The metric to put bars on. Defaults to the metric this axis was
+                looked up by (`plot["acc"]`), or the axis's only metric.
+
+        Example:
+            ```python
+            plot["test_acc"].set_errorbar("test_acc_err")
+            plot.log(test_acc=acc, test_acc_err=stderr)
+            ```
+        """
+        names = self.metrics
+        metric = metric or self._metric
+        if metric is None:
+            assert len(names) == 1, f"this axis holds {names}; say which with set_errorbar(yerr, metric=...)"
+            metric = names[0]
+        assert metric in names, f"{metric!r} is not on this axis (it holds {names})"
+        assert yerr is None or (isinstance(yerr, str) and yerr != metric), \
+            f"set_errorbar takes the name of another metric, got {yerr!r}"
+        self._plot._set_errorbar(self._index, metric, yerr)
+
     def axhline(self, y, label=None, **kwargs):
         """Draw a horizontal reference line on this axis.
 
@@ -773,7 +837,7 @@ class _Axis:
         Each keyword `name=value` calls `set_name(value)`.
 
         Args:
-            **kwargs (Any): Any of `ylabel`, `ylim`, `yscale`, `marker` (this axis) and `title`, `xlabel`, `xlim`,
+            **kwargs (Any): Any of `ylabel`, `ylim`, `yscale`, `marker`, `errorbar` (this axis) and `title`, `xlabel`, `xlim`,
                 `smooth` (the panel). Limits are `(low, high)` pairs. An unknown name raises
                 `AttributeError`.
 
@@ -1286,7 +1350,7 @@ class LivePlot:
         self._panel_defaults: dict = {}  # plot-level set_*() values, applied to panels created later
         self._specs = [self._with_defaults(_normalise_panel(p)) for p in specs]
         self._explicit_layout = bool(self._specs)
-        self._placed = {n for p in self._specs for n in p["metrics"] + p["secondary"]}
+        self._placed = {n for p in self._specs for n in p["metrics"] + p["secondary"] + list(p["errorbars"].values())}
         self._layout = (max_cols, rows, cols, cell_size, dpi, unit)
         self._iterable, self._bar, self._desc, self._progress = iterable, None, desc, progress
         self._own_bar = None  # the bar update() opened, which finish() closes
@@ -1433,8 +1497,8 @@ class LivePlot:
             metric: A metric name.
 
         Returns:
-            The axis object. Its setters are `set_ylim`, `set_ylabel`, `set_yscale`, `axhline`
-            and `set`, plus the panel's setters.
+            The axis object. Its setters are `set_ylim`, `set_ylabel`, `set_yscale`, `set_marker`,
+            `set_errorbar`, `axhline` and `set`, plus the panel's setters.
 
         Example:
             ```python
@@ -1448,9 +1512,9 @@ class LivePlot:
             self._extend_layout([metric])
         for i, spec in enumerate(self._specs):
             if metric in spec["metrics"]:
-                return _Axis(self, i, right=False)
+                return _Axis(self, i, right=False, metric=metric)
             if metric in spec["secondary"]:
-                return _Axis(self, i, right=True)
+                return _Axis(self, i, right=True, metric=metric)
         raise KeyError(metric)
 
     def _set_all(self, key, value):
@@ -1841,6 +1905,39 @@ class LivePlot:
         spec["metrics"].extend(unplaced)
         if was_auto:  # a title set with set_title() survives a newly discovered metric
             spec["title"] = " / ".join(spec["metrics"] + spec["secondary"])
+
+    def _error_metrics(self) -> set:
+        """Metrics that size another metric's error bars, and are not drawn themselves."""
+        return {yerr for spec in self._specs for yerr in spec["errorbars"].values()}
+
+    def _set_errorbar(self, index: int, metric: str, yerr):
+        spec = self._specs[index]
+        assert metric not in self._error_metrics(), f"{metric!r} sizes another metric's error bars"
+        old = spec["errorbars"].pop(metric, None)
+        if yerr is not None:
+            assert not any(yerr in s["errorbars"] for s in self._specs), f"{yerr!r} has error bars of its own"
+            self._unplot(yerr)
+            spec["errorbars"][metric] = yerr
+            self._placed.add(yerr)
+        if old is not None and old != yerr and old not in self._error_metrics():
+            self._placed.discard(old)  # an error metric no more: it is drawn like any other
+            if old in self.data:
+                self._extend_layout([old])
+        self._send_layout()
+
+    def _unplot(self, name: str):
+        """Take a metric off every panel it is drawn on; drop a panel that is left empty (unless subplots made it)."""
+        for spec in list(self._specs):
+            if name not in spec["metrics"] + spec["secondary"]:
+                continue
+            auto = " / ".join(spec["metrics"] + spec["secondary"])
+            for key in ("metrics", "secondary"):
+                if name in spec[key]:
+                    spec[key].remove(name)
+            if spec["title"] == auto:
+                spec["title"] = " / ".join(spec["metrics"] + spec["secondary"])
+            if not spec["metrics"] and not spec["secondary"] and spec["kind"] == "curve" and not self._fixed_grid:
+                self._specs[:] = [s for s in self._specs if s is not spec]
 
     def axhline(self, y, label=None, *, metric=None, **kwargs):
         """Draw a horizontal reference line.
