@@ -29,7 +29,7 @@ import uuid
 import warnings
 
 _HERE = pathlib.Path(__file__).parent
-_SEND_SECONDS = 0.1  # at most 10 messages a second; the browser coalesces them into animation frames
+_SEND_SECONDS = float(__import__("os").environ.get("LIVEPLOT_JS_SEND_SECONDS", 0.1))  # <= 10 messages/s by default
 _WIDGET_CLASS = None
 _FINAL = __import__("os").environ.get("LIVEPLOT_JS_FINAL", "replace")  # "replace" (default) or "bundle" (experiment)
 

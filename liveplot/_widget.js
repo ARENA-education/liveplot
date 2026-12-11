@@ -310,10 +310,12 @@ function render({ model, el }) {
   function draw() {
     const t0 = performance.now();
     for (const c of charts) if (c.u) c.update();
-    const ms = performance.now() - t0;
-    store.stats.draws += 1;
-    store.stats.drawMs.push(ms);
-    (window.__liveplot = window.__liveplot || {})[model.get("uid")] = store.stats;
+    // uPlot redraws in a microtask queued by setData; this one runs after it, so the time includes the drawing
+    queueMicrotask(() => {
+      store.stats.draws += 1;
+      store.stats.drawMs.push(performance.now() - t0);
+      (window.__liveplot = window.__liveplot || {})[model.get("uid")] = store.stats;
+    });
   }
 
   let queued = false;
