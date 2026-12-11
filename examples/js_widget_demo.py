@@ -1,7 +1,7 @@
 # %% [markdown]
-# # liveplot `backend="js"`: test notebook (prototype)
+# # liveplot's JS backend: a notebook to check a frontend with
 #
-# The JS backend draws the curves in the browser (an anywidget with uPlot inlined, no CDN). The
+# In a notebook, `LivePlot` uses the JS backend by default. It draws the curves in the browser (an anywidget with uPlot inlined, no CDN). The
 # kernel sends only the new points, at most 10 messages a second. At `finish()` the widget is
 # replaced by a static PNG of the final figure, so a saved notebook shows the plot everywhere.
 #
@@ -14,10 +14,11 @@
 # 3. Save the notebook, close it, shut the kernel down, reopen it: the PNG is still there.
 #    (Also: does it show on GitHub / nbviewer if you push it?)
 # 4. Cell 5: the GIF is written from the logged history and shown.
-# 5. Cell 6: the default PNG backend, for comparison.
+# 5. Cell 6: the PNG backend (`backend="png"`), for comparison.
 #
 # If a frontend can't show the widget you see a text line such as `LivePlotWidget(...)` or an
-# error box during the run; the final PNG should still replace it at the end.
+# error box during the run; the final PNG should still replace it at the end. Students can then
+# set `LIVEPLOT_BACKEND=png` (or pass `backend="png"`) to get the PNG frames back.
 #
 # **VS Code**: needs the Jupyter extension's ipywidgets 8 support (current versions have it); the
 # widget's JavaScript loads from the kernel, not a CDN, so it should work offline.
@@ -28,7 +29,7 @@
 # report it. Note that Colab may ask "Allow third-party widgets?" once.
 
 # %%
-# %pip install -q "liveplot[js] @ git+https://github.com/ARENA-education/liveplot.git@js-widget-prototype"
+# %pip install -q "liveplot[notebook] @ git+https://github.com/ARENA-education/liveplot.git@js-widget-prototype"
 # Colab only, if the widget doesn't show:  from google.colab import output; output.enable_custom_widget_manager()
 
 # %%
@@ -45,12 +46,12 @@ from liveplot import LivePlot
 # %%
 n_steps = 5000
 rng = random.Random(0)
-plot = LivePlot(range(n_steps), "train_loss | train_acc", "test_loss | test_acc", backend="js")
+plot = LivePlot(range(n_steps), "train_loss | train_acc", "test_loss | test_acc")  # no backend: "auto"
 plot.panels[0].set_smooth(0.9)
 plot["train_acc"].set_ylim(0, 1)
 plot["test_acc"].set_ylim(0, 1)
-plot["test_loss"].set_marker("o")
-plot["test_acc"].set_marker("o")
+plot["test_loss"].set_marker("s")
+plot["test_acc"].set_marker("^")
 plot["test_acc"].axhline(0.5, "chance")
 plot["test_acc"].set_errorbar("test_acc_std")  # error bars sized by another logged metric
 for step in plot:
@@ -71,14 +72,15 @@ plot.save_gif("js_demo.gif", speedup=2)
 display(Image(filename="js_demo.gif"))
 
 # %% [markdown]
-# ## The same loop with the default PNG backend, for comparison
+# ## The same loop with the PNG backend, for comparison
 
 # %%
-plot = LivePlot(range(n_steps), "train_loss | train_acc", "test_loss | test_acc")
+plot = LivePlot(range(n_steps), "train_loss | train_acc", "test_loss | test_acc", backend="png")
 plot.panels[0].set_smooth(0.9)
 plot["train_acc"].set_ylim(0, 1)
 plot["test_acc"].set_ylim(0, 1)
-plot["test_acc"].set_marker("o")
+plot["test_loss"].set_marker("s")
+plot["test_acc"].set_marker("^")
 plot["test_acc"].axhline(0.5, "chance")
 plot["test_acc"].set_errorbar("test_acc_std")
 for step in plot:

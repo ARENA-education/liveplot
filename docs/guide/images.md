@@ -24,6 +24,7 @@ plot.finish()
 ```
 
 - `ax.plot(...)` takes metric names, not data; values come from `plot.log`.
+- In a notebook the live widget leaves image panels blank (with a note); they're drawn in the PNG that replaces it at the end. For live pictures, use `backend="png"`. See [backends](backends.md).
 - `ax.twinx()` is the right-hand axis.
 - `figsize` is the whole figure, in inches. `width_ratios` / `height_ratios` as in matplotlib.
 - Other kwargs go to `LivePlot` (`total`, `smooth`, …). For a single loop, pass `iterable=loader`.
