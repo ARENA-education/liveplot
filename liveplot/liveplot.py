@@ -1279,6 +1279,7 @@ class LivePlot:
         si_xticks: bool = False,
         bar_unit: str | None = None,
         rate_name: str | None = None,
+        backend: str = "png",
     ):
         """Create a plot: `LivePlot([iterable,] *panels, **options)`.
 
@@ -1340,6 +1341,13 @@ class LivePlot:
             rate_name: Name for x per second, shown first in the bar's postfix with SI prefixes,
                 e.g. `rate_name="SPS"` shows `SPS=3.05k`. Most useful with `bar_unit`, where the
                 bar's own rate is items per second. `None` (the default) shows no such entry.
+            backend: `"png"` (the default) draws with matplotlib in a render process and shows
+                PNG frames. `"js"` (prototype) draws in the browser with a small widget that is
+                sent only the new points, and leaves a PNG of the final figure in the cell at
+                `finish()`; it needs `anywidget`, and falls back to `"png"` with a warning
+                without it. `"auto"` is `"js"` when anywidget is installed, else `"png"`. Image
+                panels are drawn only in the final image. With `record`, the GIF's frames
+                are drawn from the history at `save_gif` / `finish()` rather than live.
         """
         iterable, specs = (args[0], args[1:]) if args and not isinstance(args[0], (str, dict)) else (None, args)
         assert bar_unit is None or isinstance(bar_unit, str), f"bar_unit must be a string or None, got {bar_unit!r}"
@@ -1384,6 +1392,18 @@ class LivePlot:
         if self._handle is None and not self._record:
             self.mode = "off"  # show=False, or not in a notebook: nothing to draw on, just collect metrics
             return
+        assert backend in ("png", "js", "auto"), f'backend must be "png", "js" or "auto", got {backend!r}'
+        self._js = None
+        if backend != "png" and self._handle is not None:
+            try:
+                from ._js import _JSBackend
+
+                self._js = _JSBackend(self)
+                self.mode = "js"
+                return
+            except Exception as e:  # noqa: BLE001 - no anywidget, no widget support: draw PNGs as usual
+                if backend == "js":
+                    warnings.warn(f"LivePlot: backend='js' unavailable ({type(e).__name__}: {e}); using PNG frames.", stacklevel=2)
         try:
             self._start_process()
             self.mode = "process"
@@ -1867,6 +1887,8 @@ class LivePlot:
             self._n_logs += 1
             if self._n_logs % 100 == 0 and not self._proc.is_alive():
                 self._fall_back_to_thread("the render process died")
+        elif self.mode == "js":
+            self._js.add(step, picked)
         if self.mode == "thread":
             self._renderer.add(step, picked)
             if time.monotonic() - self._last_draw >= self.refresh_seconds:
@@ -1985,7 +2007,9 @@ class LivePlot:
         """
         line = {**kwargs, "x": float(self.step if x is None else x), "label": label}
         self.axvlines.append(line)
-        if self.mode == "process":
+        if self.mode == "js":
+            self._js.set_spec()
+        elif self.mode == "process":
             self._inbox.put(("axvline", line))
         elif self.mode == "thread":
             self._renderer.add_axvline(line)
@@ -2043,7 +2067,9 @@ class LivePlot:
         return {i: (arr, self._image_steps.get(i)) for i, arr in self._images.items()}
 
     def _send_layout(self):
-        if self.mode == "process":
+        if self.mode == "js":
+            self._js.set_spec()
+        elif self.mode == "process":
             self._inbox.put(("layout", self._specs, self._layout))
         elif self.mode == "thread":
             self._renderer.layout = self._layout
@@ -2102,7 +2128,9 @@ class LivePlot:
         self._done = True
         background = self.mode == "process" and not wait and not self._record
         try:
-            if self.mode == "process":
+            if self.mode == "js":
+                self._js.finish(wait)
+            elif self.mode == "process":
                 if background:
                     _FINISHING[id(self)] = self
                 if self._proc.is_alive():
@@ -2123,7 +2151,7 @@ class LivePlot:
             if self._own_bar is not None:
                 self._own_bar.set_postfix(self._postfix(self._own_bar), refresh=False)
                 self._own_bar.close()
-            if self._record_path and self.frames:
+            if self._record_path and self.frames and self.mode != "js":  # (the JS backend writes it after its final image)
                 self.save_gif(self._record_path)
 
     def save_gif(self, path, speedup: float = 1.0, max_frame_ms: int = 1000, hold_last_ms: int = 1500, colors: int = 256):
@@ -2149,6 +2177,8 @@ class LivePlot:
 
         from PIL import Image
 
+        if not self.frames and getattr(self, "_js", None) is not None:
+            self.frames = self._js.replay_frames(max(self.refresh_seconds, 0.1))  # JS backend: drawn from the history now
         if not self.frames:
             raise ValueError("nothing recorded: create the plot with record=True")
         images = [Image.open(io.BytesIO(png)).convert("RGB") for _, png in self.frames]
@@ -2213,6 +2243,8 @@ class LivePlot:
     def last_png(self) -> bytes | None:
         if id(self) in _FINISHING:  # finish() didn't wait for the final frame: do it now
             self._collector.join(timeout=5.0)
+        if getattr(self, "_js", None) is not None:
+            self._js.join()
         return self._last_png
 
     @last_png.setter

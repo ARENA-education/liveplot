@@ -19,6 +19,7 @@ dependencies = ["matplotlib>=3.6", "numpy>=1.22", "pillow>=9"]
 
 [project.optional-dependencies]
 notebook = ["ipython>=8.0", "tqdm>=4.60"]  # the live display, and the progress bar
+js = ["anywidget>=0.9", "ipython>=8.0", "tqdm>=4.60"]  # backend="js" (prototype): the browser draws the curves
 test = ["pytest", "ipython>=8.0", "tqdm>=4.60"]
 docs = ["mkdocs>=1.6", "mkdocs-material>=9.5", "mkdocstrings[python]>=0.26", "ruff"]  # the website: mkdocs build --strict
 
@@ -28,3 +29,6 @@ Documentation = "https://arena-education.github.io/liveplot/"
 
 [tool.setuptools.packages.find]
 include = ["liveplot*"]
+
+[tool.setuptools.package-data]
+liveplot = ["_widget.js", "_vendor/*"]  # the JS backend's front end, with uPlot (MIT) inlined from _vendor
