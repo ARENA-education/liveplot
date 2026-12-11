@@ -85,16 +85,23 @@ every frame), or `scale_each=True` scales each image alone, as make_grid does.
 Unlike matplotlib, which ignores vmin/vmax for colour data and clips it to [0, 1],
 these apply to colour images too.
 
-How it works: the training thread only appends numbers (~40 us per `log`). A
-separate *render process* owns the matplotlib figure, redraws it at most once per
-`refresh_seconds` (default 1.0; points arriving in between are batched into the
-next frame; 0 means redraw on every arrival, as fast as rendering allows), and
-sends back PNG bytes that get swapped into a fixed output cell. The output is a plain image, so it behaves the same in Jupyter, Colab, VS
-Code and Cursor: no widgets, no CDN, no JavaScript. The progress bar is tqdm
+How it works: the training thread only appends numbers (~15-40 us per `log`). In a
+notebook (an IPython kernel with anywidget installed) the *JS backend* (`_js.py`) draws:
+an anywidget with uPlot inlined keeps the history in the browser, a sender thread sends it
+only the points logged since its last message (at most 10 messages a second, float32
+values), and the browser redraws. At `finish()` the widget is replaced by a PNG of the final
+figure drawn with matplotlib, so a saved notebook holds a plain image (as does a cell that
+ends with the plot unfinished, until the next point). Elsewhere, with `record`, or with
+`backend="png"`, the *PNG backend* draws: a separate *render process* owns the matplotlib
+figure, redraws it at most once per `refresh_seconds` (default 1.0; points arriving in
+between are batched into the next frame; 0 means redraw on every arrival, as fast as
+rendering allows), and sends back PNG bytes that get swapped into a fixed output cell. That
+output is a plain image, so it needs nothing from the front end. A widget that fails falls
+back to the PNG backend with a warning. The progress bar is tqdm
 (`tqdm.auto`), shown below the plot with the latest logged values as its postfix;
 pass an existing tqdm object as the iterable to reuse yours instead.
 
-Frames are shown by a small background thread as soon as the renderer produces
+PNG frames are shown by a small background thread as soon as the renderer produces
 them, so a loop that logs rarely still sees each frame when it is ready.
 
 Interrupts: the render process ignores SIGINT (Jupyter's "interrupt kernel" is sent
@@ -241,6 +248,36 @@ def _twema(xs, ys, weight: float, x_range: float):
         debias = debias * decay[i] + 1.0
         out[i] = last / debias
     return out
+
+
+def _env_backend() -> str:
+    """`LIVEPLOT_BACKEND` ("png", "js" or "auto"), which is what backend="auto" means; unset -> "auto"."""
+    value = os.environ.get("LIVEPLOT_BACKEND", "").strip().lower() or "auto"
+    if value not in ("png", "js", "auto"):
+        warnings.warn(f'LivePlot: ignoring LIVEPLOT_BACKEND={value!r} (expected "png", "js" or "auto")', stacklevel=3)
+        return "auto"
+    return value
+
+
+def _widgets_likely() -> bool:
+    """
+    backend="auto" picks the widget here: an IPython *kernel* (Jupyter, Colab, VS Code, Cursor all
+    run ipykernel's ZMQInteractiveShell; terminal IPython doesn't) and anywidget installed. Only
+    looks: nothing is imported.
+    """
+    import importlib.util
+
+    ipython = sys.modules.get("IPython")
+    try:
+        shell = ipython.get_ipython() if ipython is not None else None
+    except Exception:  # noqa: BLE001
+        return False
+    if shell is None or not any(c.__name__ == "ZMQInteractiveShell" for c in type(shell).__mro__):
+        return False
+    try:
+        return importlib.util.find_spec("anywidget") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def _grid_shape(n_panels: int, max_cols: int | None, rows: int | None, cols: int | None) -> tuple[int, int]:
@@ -519,8 +556,9 @@ def _render_worker(panels, inbox, outbox, refresh_seconds, layout, xlim, parent_
     """
     Loop: collect messages from `inbox`, redraw at most once per `refresh_seconds`
     while there is new data, put PNG bytes on `outbox`. Messages: ("data", step,
-    metrics); ("layout", panels, layout) to rebuild the figure; None to finish (draw one
-    last frame, put None, exit). Exits on its own if the parent process is gone.
+    metrics); ("layout", panels, layout) to rebuild the figure; ("axvline", kw); ("image",
+    index, array, x); ("history", data, axvlines, images) for everything so far, when taking over
+    from the JS backend; None to finish (draw one last frame, put None, exit). Exits on its own if the parent process is gone.
     """
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Jupyter interrupts the whole process group; not our business
     renderer = _FigureRenderer(panels, xlim, layout)
@@ -559,6 +597,13 @@ def _render_worker(panels, inbox, outbox, refresh_seconds, layout, xlim, parent_
                 dirty = True
             elif item[0] == "image":
                 renderer.add_image(*item[1:])
+                dirty = True
+            elif item[0] == "history":  # taking over from the JS backend: everything logged so far
+                renderer.hist.update(item[1])
+                for line in item[2]:
+                    renderer.add_axvline(line)
+                for index, (arr, x) in item[3].items():
+                    renderer.add_image(index, arr, x)
                 dirty = True
             else:
                 renderer.add(item[1], item[2])
@@ -1248,9 +1293,10 @@ class LivePlot:
         si_xticks (bool): The `si_xticks` argument.
         refresh_seconds (float): The `refresh_seconds` argument.
         smooth (float | None): The default smoothing weight for panels.
-        mode (str): `"process"` when a separate render process draws the figure, `"thread"` when
-            that process could not start or died, and drawing happens inside `log`, `"off"` when nothing
-            is drawn (`show=False`, or not in a notebook, and not recording).
+        mode (str): `"js"` when the browser draws the curves (the JS backend), `"process"` when a
+            separate render process draws PNG frames, `"thread"` when that process could not start
+            or died, and drawing happens inside `log`, `"off"` when nothing is drawn (`show=False`,
+            or not in a notebook, and not recording).
         frames (list[tuple[float, bytes]]): With `record` set, every frame shown so far, as
             `(seconds since the plot was created, PNG bytes)`.
         last_png (bytes | None): The most recent frame, as PNG bytes.
@@ -1279,7 +1325,7 @@ class LivePlot:
         si_xticks: bool = False,
         bar_unit: str | None = None,
         rate_name: str | None = None,
-        backend: str = "png",
+        backend: str = "auto",
     ):
         """Create a plot: `LivePlot([iterable,] *panels, **options)`.
 
@@ -1309,8 +1355,9 @@ class LivePlot:
             unit: Name of one item. It is the default x label and the unit on the progress bar.
             unit_scale: How much x advances per item. `x = initial + n * unit_scale`. For
                 example `unit="examples", unit_scale=batch_size` plots against examples seen.
-            refresh_seconds: Minimum time between redraws. Points that arrive in between are
-                drawn together in the next frame. 0 redraws whenever new data arrives.
+            refresh_seconds: Minimum time between redraws of the PNG backend. Points that arrive
+                in between are drawn together in the next frame. 0 redraws whenever new data
+                arrives. The JS backend sends new points up to 10 times a second regardless.
             max_cols: Widest grid of panels. `None` gives a near-square grid.
             rows: Fix the number of grid rows.
             cols: Fix the number of grid columns.
@@ -1341,13 +1388,16 @@ class LivePlot:
             rate_name: Name for x per second, shown first in the bar's postfix with SI prefixes,
                 e.g. `rate_name="SPS"` shows `SPS=3.05k`. Most useful with `bar_unit`, where the
                 bar's own rate is items per second. `None` (the default) shows no such entry.
-            backend: `"png"` (the default) draws with matplotlib in a render process and shows
-                PNG frames. `"js"` (prototype) draws in the browser with a small widget that is
-                sent only the new points, and leaves a PNG of the final figure in the cell at
-                `finish()`; it needs `anywidget`, and falls back to `"png"` with a warning
-                without it. `"auto"` is `"js"` when anywidget is installed, else `"png"`. Image
-                panels are drawn only in the final image. With `record`, the GIF's frames
-                are drawn from the history at `save_gif` / `finish()` rather than live.
+            backend: How the live plot is drawn. `"auto"` (the default) is `"js"` in a notebook
+                (an IPython kernel, so Jupyter, Colab, VS Code) with `anywidget` installed and no
+                `record`, and `"png"` everywhere else. `"js"` draws in the browser with a small
+                widget that is sent only the new points, up to 10 times a second, and replaces
+                itself with a PNG of the final figure at `finish()`, so a saved notebook holds a
+                plain image. Image panels appear only in that final PNG. `"png"` redraws the
+                matplotlib figure in a render process and shows each frame as a PNG, at most
+                every `refresh_seconds`. If the widget can't be used, `"js"` warns and draws
+                PNGs instead. The environment variable `LIVEPLOT_BACKEND` sets what `"auto"`
+                means, e.g. `LIVEPLOT_BACKEND=png`. See the guide's "Backends" page.
         """
         iterable, specs = (args[0], args[1:]) if args and not isinstance(args[0], (str, dict)) else (None, args)
         assert bar_unit is None or isinstance(bar_unit, str), f"bar_unit must be a string or None, got {bar_unit!r}"
@@ -1394,7 +1444,11 @@ class LivePlot:
             return
         assert backend in ("png", "js", "auto"), f'backend must be "png", "js" or "auto", got {backend!r}'
         self._js = None
-        if backend != "png" and self._handle is not None:
+        if backend == "auto":
+            backend = _env_backend()
+        if backend == "auto":
+            backend = "js" if not self._record and self._handle is not None and _widgets_likely() else "png"
+        if backend == "js" and self._handle is not None:
             try:
                 from ._js import _JSBackend
 
@@ -1402,8 +1456,8 @@ class LivePlot:
                 self.mode = "js"
                 return
             except Exception as e:  # noqa: BLE001 - no anywidget, no widget support: draw PNGs as usual
-                if backend == "js":
-                    warnings.warn(f"LivePlot: backend='js' unavailable ({type(e).__name__}: {e}); using PNG frames.", stacklevel=2)
+                self._js = None
+                warnings.warn(f"LivePlot: the JS backend is unavailable ({type(e).__name__}: {e}); drawing PNG frames.", stacklevel=2)
         try:
             self._start_process()
             self.mode = "process"
@@ -1889,6 +1943,8 @@ class LivePlot:
                 self._fall_back_to_thread("the render process died")
         elif self.mode == "js":
             self._js.add(step, picked)
+            if self._js.failed:
+                self._fall_back_from_js(self._js.failed)
         if self.mode == "thread":
             self._renderer.add(step, picked)
             if time.monotonic() - self._last_draw >= self.refresh_seconds:
@@ -2009,6 +2065,8 @@ class LivePlot:
         self.axvlines.append(line)
         if self.mode == "js":
             self._js.set_spec()
+            if self._js.failed:
+                self._fall_back_from_js(self._js.failed)
         elif self.mode == "process":
             self._inbox.put(("axvline", line))
         elif self.mode == "thread":
@@ -2069,6 +2127,8 @@ class LivePlot:
     def _send_layout(self):
         if self.mode == "js":
             self._js.set_spec()
+            if self._js.failed:
+                self._fall_back_from_js(self._js.failed)
         elif self.mode == "process":
             self._inbox.put(("layout", self._specs, self._layout))
         elif self.mode == "thread":
@@ -2216,6 +2276,21 @@ class LivePlot:
         self.finish()
 
     # -- plumbing -----------------------------------------------------------------
+
+    def _fall_back_from_js(self, why):
+        # The widget broke mid-run (its comm closed, say): carry on as the PNG backend, with the
+        # history so far, in the output cell the widget was using.
+        js, self._js = self._js, None
+        js.stop()
+        try:
+            self._start_process()
+            self._inbox.put(("history", {n: (list(xs), list(ys)) for n, (xs, ys) in self.data.items()},
+                             list(self.axvlines), self._image_state()))
+        except Exception as e:  # noqa: BLE001
+            self._fall_back_to_thread(f"{why}, and the render process could not start ({type(e).__name__}: {e})")
+            return
+        self.mode = "process"
+        warnings.warn(f"LivePlot: {why}; drawing PNG frames from now on.", stacklevel=3)
 
     def _fall_back_to_thread(self, why):
         # Drawing is never worth an exception in someone's training loop: whatever killed the render

@@ -12,14 +12,14 @@ requires-python = ">=3.10"
 authors = [{ name = "ARENA-education" }]
 # Everything heavy is imported lazily, inside the function that needs it: `import liveplot`
 # pulls in nothing third-party at all, and with none of these installed a LivePlot still
-# collects into plot.data. These are what the drawing path imports directly -- numpy for the
-# smoother and pillow for save_gif() come with matplotlib anyway, but we import them, so we
-# say so rather than relying on matplotlib's dependency list staying as it is.
-dependencies = ["matplotlib>=3.6", "numpy>=1.22", "pillow>=9"]
+# collects into plot.data. matplotlib, numpy and pillow are what the drawing path imports directly --
+# numpy for the smoother and pillow for save_gif() come with matplotlib anyway, but we import them, so
+# we say so rather than relying on matplotlib's dependency list staying as it is. anywidget is the
+# notebook display (the JS backend); it is only imported when a LivePlot is shown in a notebook.
+dependencies = ["matplotlib>=3.6", "numpy>=1.22", "pillow>=9", "anywidget>=0.9"]
 
 [project.optional-dependencies]
 notebook = ["ipython>=8.0", "tqdm>=4.60"]  # the live display, and the progress bar
-js = ["anywidget>=0.9", "ipython>=8.0", "tqdm>=4.60"]  # backend="js" (prototype): the browser draws the curves
 test = ["pytest", "ipython>=8.0", "tqdm>=4.60"]
 docs = ["mkdocs>=1.6", "mkdocs-material>=9.5", "mkdocstrings[python]>=0.26", "ruff"]  # the website: mkdocs build --strict
 
