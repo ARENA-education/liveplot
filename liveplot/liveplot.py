@@ -259,25 +259,18 @@ def _env_backend() -> str:
     return value
 
 
-def _widgets_likely() -> bool:
+def _in_kernel() -> bool:
     """
-    backend="auto" picks the widget here: an IPython *kernel* (Jupyter, Colab, VS Code, Cursor all
-    run ipykernel's ZMQInteractiveShell; terminal IPython doesn't) and anywidget installed. Only
+    Whether we run in an IPython *kernel* (Jupyter, Colab, VS Code, Cursor all run ipykernel's
+    ZMQInteractiveShell; terminal IPython doesn't), i.e. somewhere a widget can be shown. Only
     looks: nothing is imported.
     """
-    import importlib.util
-
     ipython = sys.modules.get("IPython")
     try:
         shell = ipython.get_ipython() if ipython is not None else None
     except Exception:  # noqa: BLE001
         return False
-    if shell is None or not any(c.__name__ == "ZMQInteractiveShell" for c in type(shell).__mro__):
-        return False
-    try:
-        return importlib.util.find_spec("anywidget") is not None
-    except (ImportError, ValueError):
-        return False
+    return shell is not None and any(c.__name__ == "ZMQInteractiveShell" for c in type(shell).__mro__)
 
 
 def _grid_shape(n_panels: int, max_cols: int | None, rows: int | None, cols: int | None) -> tuple[int, int]:
@@ -1395,8 +1388,9 @@ class LivePlot:
                 itself with a PNG of the final figure at `finish()`, so a saved notebook holds a
                 plain image. Image panels appear only in that final PNG. `"png"` redraws the
                 matplotlib figure in a render process and shows each frame as a PNG, at most
-                every `refresh_seconds`. If the widget can't be used, `"js"` warns and draws
-                PNGs instead. The environment variable `LIVEPLOT_BACKEND` sets what `"auto"`
+                every `refresh_seconds`. With `"auto"`, if the widget fails (at the start or
+                mid-run) it warns and draws PNG frames instead; an explicit `"js"` raises a
+                `RuntimeError` instead. The environment variable `LIVEPLOT_BACKEND` sets what `"auto"`
                 means, e.g. `LIVEPLOT_BACKEND=png`. See the guide's "Backends" page.
         """
         iterable, specs = (args[0], args[1:]) if args and not isinstance(args[0], (str, dict)) else (None, args)
@@ -1446,17 +1440,28 @@ class LivePlot:
         self._js = None
         if backend == "auto":
             backend = _env_backend()
-        if backend == "auto":
-            backend = "js" if not self._record and self._handle is not None and _widgets_likely() else "png"
-        if backend == "js" and self._handle is not None:
+        # "js" (an explicit choice) means the widget or an error; "auto" means the widget where one can be
+        # shown (a kernel, and not recording live PNG frames), falling back to PNG frames with a warning.
+        self._strict_js = backend == "js"
+        if backend == "js" and (self._handle is None or not _in_kernel()):
+            raise RuntimeError(
+                'LivePlot(backend="js") needs a notebook kernel (Jupyter, VS Code, Colab) to show the widget; '
+                'use backend="auto" to draw PNG frames elsewhere.'
+            )
+        if backend == "js" or (backend == "auto" and not self._record and self._handle is not None and _in_kernel()):
             try:
                 from ._js import _JSBackend
 
                 self._js = _JSBackend(self)
                 self.mode = "js"
                 return
-            except Exception as e:  # noqa: BLE001 - no anywidget, no widget support: draw PNGs as usual
+            except Exception as e:  # noqa: BLE001 - no anywidget, no widget support
                 self._js = None
+                if self._strict_js:
+                    raise RuntimeError(
+                        f'LivePlot(backend="js"): the JS backend is unavailable ({type(e).__name__}: {e}). '
+                        'Use backend="auto" to fall back to PNG frames.'
+                    ) from e
                 warnings.warn(f"LivePlot: the JS backend is unavailable ({type(e).__name__}: {e}); drawing PNG frames.", stacklevel=2)
         try:
             self._start_process()
@@ -1944,7 +1949,7 @@ class LivePlot:
         elif self.mode == "js":
             self._js.add(step, picked)
             if self._js.failed:
-                self._fall_back_from_js(self._js.failed)
+                self._js_failed(self._js.failed)
         if self.mode == "thread":
             self._renderer.add(step, picked)
             if time.monotonic() - self._last_draw >= self.refresh_seconds:
@@ -2066,7 +2071,7 @@ class LivePlot:
         if self.mode == "js":
             self._js.set_spec()
             if self._js.failed:
-                self._fall_back_from_js(self._js.failed)
+                self._js_failed(self._js.failed)
         elif self.mode == "process":
             self._inbox.put(("axvline", line))
         elif self.mode == "thread":
@@ -2128,7 +2133,7 @@ class LivePlot:
         if self.mode == "js":
             self._js.set_spec()
             if self._js.failed:
-                self._fall_back_from_js(self._js.failed)
+                self._js_failed(self._js.failed)
         elif self.mode == "process":
             self._inbox.put(("layout", self._specs, self._layout))
         elif self.mode == "thread":
@@ -2276,6 +2281,15 @@ class LivePlot:
         self.finish()
 
     # -- plumbing -----------------------------------------------------------------
+
+    def _js_failed(self, why):
+        # backend="js" was an explicit choice: a broken widget is an error. backend="auto": carry on with PNG frames.
+        if self._strict_js:
+            js, self._js = self._js, None
+            js.stop()
+            self.mode = "off"  # stop sending; plot.data keeps collecting if the caller catches this
+            raise RuntimeError(f'LivePlot(backend="js"): {why}. Use backend="auto" to fall back to PNG frames.')
+        self._fall_back_from_js(why)
 
     def _fall_back_from_js(self, why):
         # The widget broke mid-run (its comm closed, say): carry on as the PNG backend, with the

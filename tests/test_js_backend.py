@@ -74,12 +74,25 @@ def test_auto_without_a_kernel_is_png(handle):
     plot.finish()
 
 
-def test_auto_without_anywidget_is_png(kernel, monkeypatch, recwarn):
+def test_auto_without_anywidget_is_png_with_a_warning(kernel, monkeypatch):
     monkeypatch.setitem(sys.modules, "anywidget", None)  # importlib's spelling of "not installed"
-    plot = LivePlot("loss", progress=False)
+    monkeypatch.setattr(js, "_WIDGET_CLASS", None)  # (the class is cached after the first import)
+    with pytest.warns(UserWarning, match="JS backend is unavailable"):
+        plot = LivePlot("loss", progress=False)
     assert plot.mode == "process"
     plot.finish()
-    assert not [w for w in recwarn if "LivePlot" in str(w.message)]  # quietly
+
+
+def test_js_without_anywidget_raises(kernel, monkeypatch):
+    monkeypatch.setitem(sys.modules, "anywidget", None)
+    monkeypatch.setattr(js, "_WIDGET_CLASS", None)
+    with pytest.raises(RuntimeError, match='backend="js"'):
+        LivePlot("loss", progress=False, backend="js")
+
+
+def test_js_outside_a_kernel_raises(handle):
+    with pytest.raises(RuntimeError, match="needs a notebook kernel"):  # a display, but no ZMQ shell
+        LivePlot("loss", progress=False, backend="js")
 
 
 def test_auto_with_record_is_png(kernel):
@@ -105,16 +118,17 @@ def test_env_var_and_explicit_backend(kernel, monkeypatch):
         LivePlot("loss", backend="svg")
 
 
-def test_widget_failure_falls_back_with_a_warning(kernel, monkeypatch):
+def test_widget_failure_auto_warns_js_raises(kernel, monkeypatch):
     monkeypatch.setattr(js, "_widget_class", lambda: (_ for _ in ()).throw(ImportError("no anywidget")))
     with pytest.warns(UserWarning, match="JS backend is unavailable"):
-        plot = LivePlot("loss", backend="js", progress=False)
-    assert plot.mode == "process"
-    plot.finish()
-    with pytest.warns(UserWarning, match="JS backend is unavailable"):  # "auto" too, once it chose the widget
         auto = LivePlot("loss", progress=False)
     assert auto.mode == "process"
     auto.finish()
+    with pytest.raises(RuntimeError, match="JS backend is unavailable"):
+        LivePlot("loss", backend="js", progress=False)
+    monkeypatch.setenv("LIVEPLOT_BACKEND", "js")  # choosing "js" through the variable is explicit too
+    with pytest.raises(RuntimeError, match="JS backend is unavailable"):
+        LivePlot("loss", progress=False)
 
 
 def test_send_failure_mid_run_switches_to_png(kernel, monkeypatch):
@@ -137,6 +151,19 @@ def test_send_failure_mid_run_switches_to_png(kernel, monkeypatch):
     plot.finish(wait=True)
     assert plot.last_png.startswith(b"\x89PNG")
     assert plot.data["loss"][0] == list(range(7))
+
+
+def test_send_failure_mid_run_with_js_raises(kernel, monkeypatch):
+    plot = LivePlot("loss", progress=False, backend="js")
+    plot._js._stop.set()
+    plot.log(0, loss=0.0)
+    plot._js.failed = "the JS backend stopped sending (RuntimeError: comm closed)"  # what the sender thread sets
+    with pytest.raises(RuntimeError, match="stopped sending"):
+        plot.log(1, loss=1.0)
+    assert plot.mode == "off"
+    plot.log(2, loss=2.0)  # if the caller carries on, metrics are still collected
+    assert plot.data["loss"][0] == [0, 1, 2]
+    plot.finish()
 
 
 # -- what is sent ------------------------------------------------------------------------------

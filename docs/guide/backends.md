@@ -23,8 +23,9 @@ Measured in JupyterLab (headless Chromium), 2000 steps at ~100 steps/s, two twin
 
 ## Which one `"auto"` picks
 
-- **JS** in an IPython kernel (Jupyter, JupyterLab, Colab, VS Code / Cursor) with `anywidget` installed (a dependency of liveplot), unless `record` is set.
-- **PNG** everywhere else: terminal IPython, `record=...`, no anywidget. Quietly.
+- **JS** in an IPython kernel (Jupyter, JupyterLab, Colab, VS Code / Cursor), unless `record` is set.
+- **PNG** in terminal IPython and with `record=...`.
+- **PNG with a warning** if the widget fails: anywidget missing or broken, or the frontend's widget channel failing mid-run (the plot carries on from the points so far).
 - **Nothing** in a plain script or with `show=False`, as before ([recording](saving.md#recording-a-gif) still renders).
 
 Override it per plot, or for every plot with an environment variable:
@@ -32,6 +33,8 @@ Override it per plot, or for every plot with an environment variable:
 ```python
 plot = LivePlot(loader, "loss", backend="png")   # or "js"
 ```
+
+`backend="js"` (or `LIVEPLOT_BACKEND=js`) means the widget or an error: it raises `RuntimeError` outside a notebook kernel, when the widget can't be created, and at the next `log` / step if the widget breaks mid-run. Use `"auto"` to fall back to PNG frames instead.
 
 ```python
 import os

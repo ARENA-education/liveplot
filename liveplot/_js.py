@@ -27,7 +27,8 @@ leaves the widget, which then shows nothing once the notebook is reopened: putti
 same output doesn't help (JupyterLab prefers the widget's MIME type even when its model is gone),
 and swapping the widget for a PNG during the run would make the plot flicker.
 
-If sending fails mid-run, `LivePlot` switches to the PNG backend with a warning (`failed`).
+If sending fails mid-run (`failed`), `LivePlot` switches to the PNG backend with a warning under
+backend="auto", and raises RuntimeError under an explicit backend="js".
 
 Everything here imports anywidget / traitlets lazily: `import liveplot` stays dependency-free.
 """
