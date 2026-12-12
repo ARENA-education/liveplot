@@ -41,6 +41,7 @@ nav:
       - Images with subplots and imshow: guide/images.md
       - Smoothing and log axes: guide/smoothing.md
       - Saving and recording: guide/saving.md
+      - "Backends: widget or PNG frames": guide/backends.md
       - How it works: guide/how-it-works.md
   - API reference: api.md
 

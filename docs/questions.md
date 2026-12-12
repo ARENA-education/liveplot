@@ -54,4 +54,4 @@ The plot only shows in a notebook (Jupyter, Colab, VS Code / Cursor interactive 
 
 ## Do I need `finish()`?
 
-Not for `for batch in plot` or `with LivePlot(...) as plot:`; both finish for you. After `plot(loader)` or `plot.update()` loops, call [`plot.finish()`][liveplot.LivePlot.finish]: it draws the last frame, closes the bar and stops the render process.
+Not for `for batch in plot` or `with LivePlot(...) as plot:`; both finish for you. After `plot(loader)` or `plot.update()` loops, call [`plot.finish()`][liveplot.LivePlot.finish]: it draws the last frame (in a notebook: replaces the live widget with a PNG), closes the bar and stops the render process. A cell that ends before `finish()` (an interrupt, an error) also leaves a PNG.

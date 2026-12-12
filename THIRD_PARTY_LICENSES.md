@@ -27,3 +27,9 @@ grid-shape rule in `liveplot/liveplot.py` are adapted from Tyler Lum's `live_plo
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+
+## uPlot
+
+`liveplot/_vendor/uPlot.iife.min.js` and `uPlot.min.css` (v1.6.32) are Leon Sorokin's uPlot
+(https://github.com/leeoniya/uPlot), inlined into the JS backend's widget, under the MIT
+License in `liveplot/_vendor/uPlot.LICENSE` (Copyright (c) 2022 Leon Sorokin).
