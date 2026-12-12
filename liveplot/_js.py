@@ -49,6 +49,7 @@ _HERE = pathlib.Path(__file__).parent
 _SEND_SECONDS = float(os.environ.get("LIVEPLOT_JS_SEND_SECONDS", "0.1"))  # <= 10 messages/s by default
 _WIDGET_CLASS = None
 _LIVE: weakref.WeakSet = weakref.WeakSet()  # backends whose plot isn't finished: a PNG goes in at each cell's end
+_FINALS: set = set()  # threads drawing a final PNG: the cell doesn't end before they have shown it
 _HOOKED = False
 
 _CSS = """
@@ -110,6 +111,14 @@ def _register_cell_hook():
 
 
 def _after_cell(*_):
+    """
+    Runs inside the cell's execution, before the kernel reports it idle, so what it displays is
+    recorded as that cell's output by every client. A headless one (nbclient, nbconvert --execute)
+    stops listening at idle: a PNG shown later from a thread would never reach the saved notebook.
+    """
+    for thread in list(_FINALS):  # finish() returned without waiting: the final PNG lands in this cell
+        thread.join(timeout=30)
+        _FINALS.discard(thread)
     for backend in list(_LIVE):
         try:
             backend.snapshot()
@@ -148,7 +157,7 @@ class _JSBackend:
         _colab_widgets()
         self.plot = plot
         self.widget = _widget_class()(uid=uuid.uuid4().hex, spec=self._spec())
-        plot._handle.update(self.widget)  # the widget takes over the output slot LivePlot made
+        self._show_widget()  # the widget takes over the output slot LivePlot made
         self._pending: list = []  # (x, {metric: value}) in log order; list.append/swap are atomic under the GIL
         self._stop = threading.Event()
         self._flushing = threading.Lock()  # the sender thread, set_spec/finish (training thread) and snapshots
@@ -211,7 +220,7 @@ class _JSBackend:
         if not pending:
             return
         if self._showing_png:  # new points after a cell-end snapshot: the live widget comes back
-            self.plot._handle.update(self.widget)
+            self._show_widget()
             self._showing_png = False
         data = self.plot.data
         self.timeline.append((time.monotonic() - self.plot._t0, {k: len(v[0]) for k, v in list(data.items())}))
@@ -246,26 +255,37 @@ class _JSBackend:
         fig.savefig(buf, format="png", dpi=self.plot._layout[4])
         return buf.getvalue()
 
+    def _show_widget(self):
+        """
+        Put the widget in the output slot. As its MIME bundle, never the widget object: ipywidgets 7
+        widgets display themselves through `_ipython_display_`, which ignores `display_id`, so
+        `handle.update(widget)` would add a second output instead of replacing this one.
+        """
+        bundle = {
+            "application/vnd.jupyter.widget-view+json": {"version_major": 2, "version_minor": 0, "model_id": self.widget.model_id},
+            "text/plain": "LivePlot widget (the live plot; a PNG replaces it at the end)",
+        }
+        self.plot._handle.update(bundle, raw=True)
+
     def snapshot(self):
-        """At the end of a cell, if the plot changed: draw a PNG on a thread and put it in place of the widget."""
+        """At the end of a cell, if the plot changed: draw a PNG now and put it in place of the widget."""
         if self._done or self.failed or self._version == self._snapshot_version or not self.plot.data:
             return
-        version = self._version
-        self._snapshot_version = version
-
-        def draw():
+        self._snapshot_version = self._version
+        try:
+            png = self._png()
+        except Exception:  # noqa: BLE001 - the widget simply stays
+            return
+        with self._flushing:
             try:
-                png = self._png()
-            except Exception:  # noqa: BLE001 - the widget simply stays
-                return
-            with self._flushing:
-                if self._version == version and not self._done:  # nothing new since: still the current picture
-                    from IPython.display import Image
+                self._flush()  # points still queued would otherwise bring the widget back right after
+            except Exception:  # noqa: BLE001 - the PNG has them all anyway
+                pass
+            if not self._done:
+                from IPython.display import Image
 
-                    self.plot._handle.update(Image(data=png, format="png"))
-                    self._showing_png = True
-
-        threading.Thread(target=draw, name="liveplot-js-snapshot", daemon=True).start()
+                self.plot._handle.update(Image(data=png, format="png"))
+                self._showing_png = True
 
     # -- the end ------------------------------------------------------------------------
 
@@ -283,9 +303,11 @@ class _JSBackend:
         except Exception:  # noqa: BLE001
             pass
         self._final = threading.Thread(target=self._final_png, name="liveplot-js-final", daemon=True)
+        _FINALS.add(self._final)
         self._final.start()
         if wait:
             self._final.join()
+            _FINALS.discard(self._final)
 
     def _final_png(self):
         plot = self.plot

@@ -20,7 +20,7 @@ dependencies = ["matplotlib>=3.6", "numpy>=1.22", "pillow>=9", "anywidget>=0.9"]
 
 [project.optional-dependencies]
 notebook = ["ipython>=8.0", "tqdm>=4.60"]  # the live display, and the progress bar
-test = ["pytest", "ipython>=8.0", "tqdm>=4.60"]
+test = ["pytest", "ipython>=8.0", "tqdm>=4.60", "nbclient", "nbformat", "ipykernel"]  # nbclient: tests/test_nbclient.py runs a notebook headlessly
 docs = ["mkdocs>=1.6", "mkdocs-material>=9.5", "mkdocstrings[python]>=0.26", "ruff"]  # the website: mkdocs build --strict
 
 [project.urls]

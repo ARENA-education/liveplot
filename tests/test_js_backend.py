@@ -2,7 +2,6 @@
 
 import array
 import sys
-import time
 
 import pytest
 
@@ -243,24 +242,36 @@ def test_finish_leaves_a_png(kernel):
     assert isinstance(kernel.shown[-1], Image)  # the widget was replaced by the static image
 
 
+def test_cell_end_waits_for_the_final_png(kernel):
+    from IPython.display import Image
+
+    plot = LivePlot("loss", progress=False)
+    plot.log(0, loss=1.0)
+    plot.finish()  # returns before the final PNG is drawn ...
+    js._after_cell()  # ... which is shown before the cell ends, so headless clients record it
+    assert isinstance(kernel.shown[-1], Image) and not js._FINALS
+
+
+def _is_widget(shown, widget):
+    """The widget's own MIME bundle (never the widget object, which ipywidgets 7 displays as a new output)."""
+    view = isinstance(shown, dict) and shown.get("application/vnd.jupyter.widget-view+json")
+    return bool(view) and view["model_id"] == widget.model_id
+
+
 def test_cell_end_leaves_a_png_until_the_next_point(kernel):
     from IPython.display import Image
 
     plot = LivePlot("loss", progress=False)
     plot._js._stop.set()
     js._after_cell()  # nothing logged yet: nothing to draw
-    assert kernel.shown == [plot._js.widget]
+    assert len(kernel.shown) == 1 and _is_widget(kernel.shown[0], plot._js.widget)
     plot.log(0, loss=1.0)
-    plot._js.flush()
-    js._after_cell()  # e.g. a KeyboardInterrupt ended the cell before finish()
-    deadline = time.monotonic() + 10
-    while not isinstance(kernel.shown[-1], Image) and time.monotonic() < deadline:
-        time.sleep(0.05)
+    js._after_cell()  # e.g. a KeyboardInterrupt ended the cell before finish(); drawn before the cell ends
     assert isinstance(kernel.shown[-1], Image)
     js._after_cell()  # unchanged since: not drawn again
     plot.log(1, loss=0.5)  # the next cell carries on: the live widget comes back
     plot._js.flush()
-    assert kernel.shown[-1] is plot._js.widget
+    assert _is_widget(kernel.shown[-1], plot._js.widget)
     plot.finish(wait=True)
     assert isinstance(kernel.shown[-1], Image)
 

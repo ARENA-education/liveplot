@@ -52,6 +52,8 @@ A widget needs a live kernel: GitHub, nbviewer, or a reopened notebook can't dra
 - `finish()` (called for you by `for batch in plot` and `with`) replaces it with a matplotlib PNG of the figure, the same as [`plot.figure()`][liveplot.LivePlot.figure].
 - A cell that ends with the plot unfinished (an interrupt or an error inside `plot(loader)` loops, or training spread over several cells) also leaves a PNG. The widget comes back with the next point logged.
 
+Both PNGs are in place before the cell ends, so notebooks executed headlessly (nbclient, `jupyter nbconvert --execute`, CI) also save one PNG per plot and no widget.
+
 Saved notebooks then hold a plain PNG, as with the PNG backend.
 
 ## Limitations of the JS backend
