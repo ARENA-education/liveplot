@@ -28,6 +28,24 @@ for step in plot:
 
 Sparse curves read better with a dot on each point: `plot["eval_acc"].set_marker("o")`.
 
+## Error bars
+
+Log the error as a metric of its own and attach it with `set_errorbar`. Each point gets a bar from `value - err` to `value + err`:
+
+```python
+plot = LivePlot(range(num_steps), "train_loss | train_acc", "test_loss | test_acc")
+plot["test_acc"].set_errorbar("test_acc_err")     # before logging test_acc_err
+for step in plot:
+    ...
+    if step % 100 == 0:
+        plot.log(test_loss=l, test_acc=a, test_acc_err=se)   # same call: the bar pairs by x
+```
+
+- The error metric gets no line, panel or legend entry; it is still in `plot.data`.
+- Points without an error at the same x get no bar.
+- Bars sit on the raw points when smoothed, and count towards the autoscaled y range.
+- On an axis with several metrics, pick one: `plot.panels[0].left.set_errorbar("err", metric="acc")`.
+
 ## Once per epoch
 
 Log after the inner loop. x is the count reached, i.e. batches so far:
