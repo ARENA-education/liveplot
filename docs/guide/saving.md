@@ -35,3 +35,4 @@ plot.save_gif("run.gif", speedup=2.0)     # twice as fast as the run
 - `plot.frames`: `(seconds since creation, PNG bytes)` pairs.
 - `plot.last_png`: the latest frame.
 - One frame per redraw, so `refresh_seconds` sets the frame count.
+- Recording uses the [PNG backend](backends.md), whose frames are the GIF's. With `backend="js"`, `save_gif` draws the frames afterwards from the history, one per `refresh_seconds` of the run.

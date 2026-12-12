@@ -10,6 +10,7 @@ One feature per page. Start with the x-axis.
 - [Images with `subplots` and `imshow`](images.md): samples beside the loss curves.
 - [Smoothing and log axes](smoothing.md): wandb's EMA, log y-axes.
 - [Saving and recording](saving.md): a matplotlib figure, a GIF of the run.
+- [Backends: widget or PNG frames](backends.md): what a notebook shows, what gets saved, `backend=`.
 - [How it works](how-it-works.md): the render process, the bar, interrupts, scripts.
 
 Every class and method: [API reference](../api.md).

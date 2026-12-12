@@ -15,7 +15,7 @@ Live training curves in Jupyter, Colab and the VS Code / Cursor interactive wind
 pip install "liveplot[notebook] @ git+https://github.com/ARENA-education/liveplot.git"
 ```
 
-`matplotlib`, `numpy` and `pillow` are the requirements. The `notebook` extra adds `ipython` for the live display and `tqdm` for the progress bar. A notebook already has both, so plain `pip install git+https://github.com/ARENA-education/liveplot.git` is enough there.
+`matplotlib`, `numpy`, `pillow` and `anywidget` (the live display in notebooks) are the requirements. The `notebook` extra adds `tqdm` for the progress bar. A notebook already has it, so plain `pip install git+https://github.com/ARENA-education/liveplot.git` is enough there.
 
 ## Quickstart
 
@@ -45,7 +45,7 @@ for epoch in range(epochs):
 plot.finish()
 ```
 
-The plot is drawn by a separate process and shown as a plain image, so it behaves the same in every notebook front end, and interrupting a cell is safe. Everything you log is also kept in `plot.data`.
+In a notebook the browser draws the curves (a small widget sent only the new points, ~10 updates a second), and when the loop ends the widget becomes a plain PNG, so a saved notebook shows the plot anywhere. Outside notebooks, or with `backend="png"`, a separate process draws PNG frames. Interrupting a cell is safe. Everything you log is also kept in `plot.data`. See [backends](https://arena-education.github.io/liveplot/guide/backends/).
 <!-- --8<-- [end:overview] -->
 
 ## Documentation
